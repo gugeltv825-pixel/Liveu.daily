@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Stream — Panel Admin</title>
+<script src="https://unpkg.com/@daily-co/daily-js"></script>
+<style>
+  :root{
+    --bg:#0d0f14; --panel:#161a23; --panel2:#1e2431; --border:#2a3140;
+    --text:#e6e9ef; --muted:#8b93a7; --accent:#6c5ce7; --accent2:#8b7cff;
+    --danger:#ff5b6e; --ok:#2ecc71;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;
+    background:radial-gradient(1200px 600px at 50% -10%,#1a1f2e,var(--bg));
+    color:var(--text);min-height:100vh;padding:16px}
+  .wrap{max-width:760px;margin:0 auto}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+  .logo{width:36px;height:36px;border-radius:10px;
+    background:linear-gradient(135deg,var(--accent2),#00c2ff);
+    display:grid;place-items:center;font-weight:800}
+  h1{font-size:1.15rem;font-weight:700}
+  .status{margin-left:auto;font-size:.8rem;color:var(--muted);
+    display:flex;align-items:center;gap:6px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--danger)}
+  .dot.live{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;
+    padding:18px;margin-bottom:16px}
+  .card h3{font-size:.95rem;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+  .card h3 .cnt{margin-left:auto;font-size:.78rem;color:var(--muted);font-weight:400}
+  .note{font-size:.82rem;color:var(--muted);line-height:1.5}
+
+  .vList{display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto}
+  .vRow{display:flex;align-items:center;gap:10px;background:var(--panel2);
+    border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+  .vRow .av{width:34px;height:34px;border-radius:50%;flex:0 0 auto;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;font-weight:800;font-size:.9rem}
+  .vRow .nm{flex:1;font-weight:600;word-break:break-word}
+  .vRow .tm{font-size:.72rem;color:var(--muted);margin-right:4px}
+  .vRow button{background:rgba(255,91,110,.15);border:1px solid var(--danger);
+    color:var(--danger);border-radius:8px;padding:7px 14px;font-size:.8rem;
+    font-weight:700;cursor:pointer}
+  .vRow button:hover{background:rgba(255,91,110,.28)}
+  .vEmpty{color:var(--muted);font-size:.85rem;padding:10px 4px}
+
+  .btn{padding:11px 16px;border:none;border-radius:10px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    color:#fff;font-weight:700;cursor:pointer;transition:.2s}
+  .btn:hover{filter:brightness(1.1)}
+  .btn.warn{background:linear-gradient(135deg,var(--danger),#ff8a5b)}
+  .vList::-webkit-scrollbar{width:8px}
+  .vList::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">⚙</div>
+    <h1>Panel Admin — Moderasi Penonton</h1>
+    <div class="status"><span class="dot" id="dot"></span><span id="statusTxt">Menyiapkan…</span></div>
+  </header>
+
+  <div class="card">
+    <h3>👥 Penonton dalam Room <span class="cnt" id="vCount">0 online</span></h3>
+    <div class="vList" id="vList"><div class="vEmpty">Menghubungkan ke room…</div></div>
+  </div>
+
+  <div class="card">
+    <h3>🔄 Reset Token</h3>
+    <p class="note" style="margin-bottom:12px">Menyaring penonton: setelah direset, semua penonton yang tersisa otomatis kehilangan akses dan harus memasukkan token baru untuk lanjut menonton. Token baru muncul di halaman <b>host.html</b>.</p>
+    <button class="btn warn" id="resetBtn">🔄 Minta Host Reset Token</button>
+  </div>
+
+  <div class="card">
+    <p class="note">
+      Panel ini terhubung ke room yang sama sebagai admin (tanpa kamera/mic). Ia memantau siapa yang sah masuk, dapat mengeluarkan (kick) penonton, dan meminta Host mereset token.
+      <br><br>
+      <b>Catatan:</b> host.html harus sedang aktif (sedang live) agar verifikasi token & reset berfungsi, karena Host adalah pemegang token yang sah.
+    </p>
+  </div>
+</div>
+
+<script>
+  const ROOM_URL = 'https://liveu.daily.co/TLbnmJQ4IayWuHoEn5N9';
+  const ADMIN_NAME = 'Admin';
+  const HOST_NAME = 'Host';
+
+  const $ = id => document.getElementById(id);
+  const dot=$('dot'), statusTxt=$('statusTxt'), vList=$('vList'), vCount=$('vCount');
+
+  let call;
+  // penonton yang terlihat sah: { sessionId: {nick, since} }
+  const viewers = {};
+
+  function setStatus(txt,live=false){ statusTxt.textContent=txt; dot.classList.toggle('live',live); }
+
+  function fmtTime(ts){
+    const s=Math.floor((Date.now()-ts)/1000);
+    if(s<60) return s+' dtk';
+    const m=Math.floor(s/60); return m+' mnt';
+  }
+
+  function renderViewers(){
+    const ids=Object.keys(viewers);
+    vCount.textContent=ids.length+' online';
+    if(!ids.length){ vList.innerHTML='<div class="vEmpty">Belum ada penonton yang masuk.</div>'; return; }
+    vList.innerHTML='';
+    ids.forEach(sid=>{
+      const v=viewers[sid];
+      const row=document.createElement('div'); row.className='vRow';
+      const av=document.createElement('div'); av.className='av';
+      av.textContent=(v.nick||'?').charAt(0).toUpperCase();
+      const nm=document.createElement('div'); nm.className='nm'; nm.textContent=v.nick;
+      const tm=document.createElement('span'); tm.className='tm'; tm.textContent=fmtTime(v.since);
+      const btn=document.createElement('button'); btn.textContent='Kick';
+      btn.onclick=()=>kickViewer(sid);
+      row.appendChild(av); row.appendChild(nm); row.appendChild(tm); row.appendChild(btn);
+      vList.appendChild(row);
+    });
+  }
+  setInterval(renderViewers, 15000); // segarkan label waktu berkala
+
+  function kickViewer(sid){
+    const v=viewers[sid]; if(!v) return;
+    if(!confirm('Keluarkan "'+v.nick+'" dari room? Ia butuh token untuk masuk lagi.')) return;
+    call.sendAppMessage({type:'kick'}, sid);            // perintah keluar ke penonton
+    call.sendAppMessage({type:'admin-kick',sid:sid},'*'); // beri tahu Host agar hapus dari daftarnya
+    delete viewers[sid];
+    renderViewers();
+  }
+
+  $('resetBtn').onclick=()=>{
+    if(!confirm('Minta Host mereset token? Semua penonton harus memasukkan token baru.')) return;
+    // minta Host melakukan reset (Host pemegang token sah)
+    call.sendAppMessage({type:'admin-reset'},'*');
+    for(const sid in viewers) delete viewers[sid];
+    renderViewers();
+  };
+
+  async function start(){
+    setStatus('Menghubungkan…');
+    call = window.DailyIframe.createCallObject();
+
+    call.on('joined-meeting', ()=>{ setStatus('Terhubung',true); vList.innerHTML='<div class="vEmpty">Belum ada penonton yang masuk.</div>'; });
+    call.on('error', e=>{ console.error(e); setStatus('Terjadi kesalahan'); });
+
+    // Jika peserta keluar dari room, bersihkan
+    call.on('participant-left', ev=>{
+      const sid=ev.participant.session_id;
+      if(viewers[sid]){ delete viewers[sid]; renderViewers(); }
+    });
+
+    // Dengarkan lalu lintas pesan untuk mengetahui siapa yang sah
+    call.on('app-message', ev=>{
+      const d=ev.data; if(!d) return;
+
+      // Saat penonton mengirim permintaan auth, kita catat sementara (pending)
+      if(d.type==='auth'){
+        // simpan calon; baru dianggap sah saat Host membalas ok
+        viewers[ev.fromId]={nick:d.nick||'Penonton', since:Date.now(), pending:true};
+        return;
+      }
+
+      // Host membalas hasil verifikasi -> tandai sah / buang
+      // (auth-result dikirim Host ke sessionId penonton; admin ikut menerima broadcast '*'? tidak selalu)
+      // Karena auth-result ditujukan spesifik, kita andalkan chat/host echo sebagai konfirmasi kehadiran.
+      if(d.type==='auth-result'){
+        // tidak selalu terlihat oleh admin; diabaikan di sini
+        return;
+      }
+
+      // Ketika penonton yang sah mengirim chat, pastikan tercatat sebagai aktif & sah
+      if(d.type==='chat'){
+        if(viewers[ev.fromId]) viewers[ev.fromId].pending=false;
+        else viewers[ev.fromId]={nick:d.nick||'Penonton', since:Date.now(), pending:false};
+        renderViewers();
+      }
+    });
+
+    try{
+      await call.join({ url:ROOM_URL, userName:ADMIN_NAME, startVideoOff:true, startAudioOff:true });
+      // ambil daftar peserta awal (penonton yang sudah ada)
+      syncFromParticipants();
+    }catch(err){
+      console.error(err);
+      setStatus('Gagal terhubung');
+      vList.innerHTML='<div class="vEmpty">Gagal terhubung ke room. Muat ulang halaman.</div>';
+    }
+  }
+
+  // Ambil peserta non-Host/non-Admin dari daftar room sebagai penonton
+  function syncFromParticipants(){
+    if(!call) return;
+    const ps=call.participants();
+    for(const id in ps){
+      const p=ps[id];
+      if(p.local) continue;
+      if(p.user_name===HOST_NAME || p.user_name===ADMIN_NAME) continue;
+      if(!viewers[p.session_id]){
+        viewers[p.session_id]={nick:p.user_name||'Penonton', since:Date.now(), pending:true};
+      }
+    }
+    renderViewers();
+  }
+  // sinkronkan berkala agar penonton yang sudah lebih dulu masuk tetap terlihat
+  setInterval(syncFromParticipants, 4000);
+
+  start();
+</script>
+</body>
+</html>
